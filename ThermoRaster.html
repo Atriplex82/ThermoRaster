@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThermoRaster</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101417; color: #ebf0f3; }
+  * { box-sizing: border-box; }
+  body { max-width: 1280px; margin: auto; padding: 28px clamp(14px, 4vw, 48px); }
+  h1 { font-size: clamp(24px, 4vw, 34px); margin: 0 0 20px; letter-spacing: -.035em; }
+  h2 { font-size: 15px; margin: 0 0 14px; }
+  header, aside, figure { background: #191f24; border: 1px solid #35404a; border-radius: 12px; }
+  header { padding: 14px; display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 16px; }
+  aside { padding: 18px; align-self: start; }
+  figure { margin: 0; padding: 14px; align-self: start; }
+  label { display: grid; gap: 6px; font-size: 13px; color: #bfcbd3; }
+  select, input, button, .upload { font: inherit; color: inherit; background: #242d34; border: 1px solid #4a5965; border-radius: 7px; padding: 8px 10px; }
+  .upload, button, select { cursor: pointer; }
+  .upload { display: inline-block; font-size: 16px; }
+  .upload { background: #8ce2d2; border-color: #8ce2d2; color: #101417; font-weight: 650; }
+  #openBar.dragging { outline: 2px solid #8ce2d2; outline-offset: 3px; }
+  .upload:focus-within { outline: 2px solid #8ce2d2; outline-offset: 3px; }
+  .upload input { position: absolute; width: 1px; height: 1px; opacity: 0; padding: 0; }
+  :disabled { opacity: .5; cursor: default; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .bounds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .bounds input, #palette { width: 100%; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .export-options { display: grid; gap: 6px; margin: 0 0 12px; }
+  .export-options label { display: flex; align-items: center; gap: 7px; }
+  .metadata summary { cursor: pointer; font-size: 15px; font-weight: 650; }
+  .metadata dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 7px 12px; font-size: 13px; margin-bottom: 0; }
+  .metadata dt { color: #bfcbd3; }
+  .metadata dd { margin: 0; overflow-wrap: anywhere; }
+
+  .points { border-top: 1px solid #35404a; margin-top: 18px; padding-top: 18px; }
+  .points ol { list-style: none; padding: 0; margin: 8px 0; }
+  .points li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; margin: 5px 0; }
+  .points li button { padding: 3px 8px; }
+  .muted, #status, figcaption { color: #bfcbd3; font-size: 13px; }
+  #status { min-height: 1.4em; margin: 12px 0; }
+  #rangeError { min-height: 1.2em; font-size: 12px; margin-bottom: 0; }
+  [role="alert"] { color: #ffb6a2; }
+  #stage { position: relative; }
+  canvas { display: block; width: 100%; height: auto; background: #080a0c; cursor: crosshair; }
+  /* Percentage positions tie markers to the measurement grid as the canvas resizes. */
+  .marker { position: absolute; transform: translate(-50%, -50%); pointer-events: none; }
+  .marker.cross { width: 7px; height: 7px; filter: drop-shadow(0 0 1px #000); }
+  .marker.cross::before, .marker.cross::after { content: ""; position: absolute; background: #fff; }
+  .marker.cross::before { width: 7px; height: 1px; top: 3px; left: 0; }
+  .marker.cross::after { width: 1px; height: 7px; top: 0; left: 3px; }
+  .marker.dot { border-radius: 50%; box-shadow: 0 0 0 1px var(--marker-outline); }
+  .marker span { position: absolute; left: calc(100% + 5px); top: 50%; transform: translateY(-50%); white-space: nowrap; padding: 2px 6px; background: #101417ed; color: white; border-radius: 4px; font-size: 12px; }
+  .marker.left span { left: auto; right: calc(100% + 5px); }
+  #gradient { height: 10px; border-radius: 3px; margin-top: 12px; }
+  #legend { display: flex; justify-content: space-between; margin: 5px 0 12px; font-size: 13px; }
+  figcaption { border-top: 1px solid #35404a; padding-top: 10px; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>ThermoRaster</h1>
+<!-- Local files enter through the file picker or the window drop handler. -->
+<header id="openBar">
+  <label class="upload">Open image from computer <input id="upload" type="file"></label>
+  <span class="muted">Or drag an image here from your file manager.</span>
+</header>
+<p id="status" role="status">Open an image from your computer.</p>
+<main>
+  <!-- The canvas holds the recoloured image. The separate marker layer scales with it. -->
+  <figure id="viewer" hidden>
+    <div id="stage"><canvas id="thermal" width="320" height="240" aria-label="Thermal image"></canvas><div id="markers" aria-hidden="true"></div></div>
+    <div id="gradient"></div>
+    <div id="legend"><span id="cold"></span><span id="span"></span><span id="hot"></span></div>
+    <figcaption id="cursor">Click the image to add a measurement point.</figcaption>
+  </figure>
+  <!-- Analysis controls operate on the loaded image. Export options control the new PNG. -->
+  <aside>
+    <h2 id="rangeTitle">Temperature span</h2>
+    <fieldset id="controls" disabled aria-labelledby="rangeTitle">
+      <div class="bounds">
+        <label><span id="lowLabel">Lower limit (°C)</span><input id="low" type="number" step="any"></label>
+        <label><span id="highLabel">Upper limit (°C)</span><input id="high" type="number" step="any"></label>
+      </div>
+      <button id="auto">Auto range</button>
+      <p><label>Colour palette
+        <select id="palette">
+          <option value="iron">Iron</option>
+          <option value="rainbow">Rainbow</option>
+          <option value="rainbowHC">Rainbow HC</option>
+          <option value="viridis">Viridis</option>
+          <option value="ice">Blue–Red</option>
+          <option value="gray">Greyscale</option>
+          <option value="inverse">Inverted greyscale</option>
+        </select>
+      </label></p>
+      <p id="rangeError" role="alert"></p>
+    </fieldset>
+    <section class="points">
+      <h2>Measurement points</h2>
+      <label>Sample area
+        <select id="sampleSize">
+          <option value="1">Single pixel</option>
+          <option value="2" selected>2 × 2 pixels (mean)</option>
+          <option value="4">4 × 4 pixels (mean)</option>
+          <option value="8">8 × 8 pixels (mean)</option>
+        </select>
+      </label>
+      <p id="empty" class="muted">Click the image to add a point.</p>
+      <ol id="points"></ol>
+      <button id="clear" disabled>Clear all points</button>
+    </section>
+    <details class="points metadata" id="imageInfo" open hidden>
+      <summary>Image information</summary>
+      <dl id="imageInfoRows"></dl>
+    </details>
+    <details class="points metadata" id="captureInfo" hidden>
+      <summary>Capture settings</summary>
+      <dl id="captureInfoRows"></dl>
+    </details>
+    <section class="points">
+      <h2>Export</h2>
+      <fieldset class="export-options" id="exportOptions" disabled aria-label="PNG contents">
+        <label><input id="exportScale" type="checkbox" checked> Colour scale</label>
+        <label><input id="exportPoints" type="checkbox" checked> Measurement points</label>
+        <label><input id="exportLabels" type="checkbox" checked> Point labels</label>
+      </fieldset>
+      <div class="actions">
+        <button id="png" disabled>Export image as PNG</button>
+      </div>
+    </section>
+  </aside>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const canvas = byId("thermal");
+  const ctx = canvas.getContext("2d");
+  const low = byId("low");
+  const high = byId("high");
+  const status = byId("status");
+  const format = new Intl.NumberFormat("en-GB", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const reading = value => format.format(value) + (current.unit ? " " + current.unit : "");
+  // Rainbow HC The 224 Y-Cr-Cb colours are converted to RGB.
+  const rainbowHC = `
+    101010 171017 1e101f 261025 2e0f2e 350f34 3d0f3d 440f43 4b0f4b 520f52 590f5a 620f61
+    690f69 700f70 791079 801080 871088 900f8e 970f97 9e0f9d a50fa6 ad0fac b40fb4 bb0fbb
+    c40ec3 cb0eca d20ed2 d90ed9 d20fd7 ca0ed4 c30fd2 bc0ecf b40fcd ad0eca a50fc8 9e0ec5
+    960fc3 8e0fc0 870fbe 7f0fbb 790fb9 700fb6 6a0fb4 610fb1 5b0faf 520fac 4b10aa 440fa7
+    3c10a5 350fa2 2d10a0 260f9d 1e109b 170f98 101096 101799 0f1e9b 10269d 0f2d9f 0f35a2
+    0f3ba4 0f43a6 0e4ba8 0f52ab 0f59ae 0e61b1 0e69b2 0e6fb4 0e77b8 0d7eba 0e86bb 0d8dbe
+    0d94c1 0e9cc4 0da3c6 0dabc8 0db1ca 0db9cd 0cc0cf 0dc8d1 0ccfd3 0cd6d6 0dd1cf 0ccdc8
+    0dc8c1 0dc2b9 0dbfb1 0db9a9 0eb5a3 0db09b 0dab94 0ea68d 0da285 0d9c7e 0e9877 0d936e
+    0e8f68 0f8960 0d8558 0f8052 0f7b4a 0e7643 0f723c 0f6c35 0f692c 0f6325 0f5e1d 0f5a17
+    0f550f 17590f 1d5e0e 24620f 2b670f 326b0d 38700d 40750d 45790d 4d7d0d 55820d 5a860b
+    628b0b 68900c 6f930b 76990b 7c9c0a 83a10b 8ba60b 90aa09 98af09 a0b309 a5b709 adbc09
+    b3c109 bac507 c0ca07 c8ce08 ced307 d5d707 d2d107 d0c907 ccc208 c8bc08 c5b508 c3ad09
+    bfa709 bba009 b8990a b6920a b28b0a ae840b ac7d0b a9760b a6710b a26a0b a0620b 9d5c0c
+    99550c 974d0c 93470d 90400d 8c390d 8a320e 862b0e 83240e 7f1e0e 7d160f 790f0f 7d1111
+    801213 821413 861615 881616 8b1718 8d1919 911b1b 941c1d 981d1f 9a201f 9d2121 a02223
+    a42425 a52524 a82626 ac2728 af292a b12b2a b42c2c b82e2e bb2f30 bd3130 c03231 c33333
+    c63435 c83636 cc3838 cd3d3d ce4444 cf4948 d0504f d15555 d25c5c d36161 d46868 d56d6c
+    d67473 d77979 d8807f d98585 da8c8c db9190 dc9897 dd9d9d dea4a3 dfa9a9 e0b0b0 e1b5b4
+    e2bcbb e3c1c0 e4c8c7 e5cdcd e6d4d4 e7d9d8 e8e0de e9e5e4
+  `.trim().split(/\s+/).map(hex => hex.match(/../g).map(channel => parseInt(channel, 16)));
+
+  const palettes = {
+    iron: [[8, 4, 20], [54, 17, 103], [142, 33, 117], [223, 71, 68], [255, 158, 53], [255, 247, 188]],
+    rainbow: [[43, 9, 94], [28, 48, 224], [23, 205, 244], [21, 181, 81], [248, 230, 41], [243, 85, 20], [162, 0, 29]],
+    rainbowHC,
+    viridis: [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]],
+    ice: [[23, 47, 134], [62, 151, 221], [241, 242, 242], [230, 129, 90], [147, 23, 40]],
+    gray: [[0, 0, 0], [255, 255, 255]],
+    inverse: [[255, 255, 255], [0, 0, 0]]
+  };
+  const rgb = color => `rgb(${color.join(",")})`;
+
+  // Interpolate the palette stops into a 256-entry RGB lookup table.
+  function colorTable(stops) {
+    return Array.from({length: 256}, (_, index) => {
+      const position = index / 255 * (stops.length - 1);
+      const start = Math.min(stops.length - 2, Math.floor(position));
+      return stops[start].map((channel, i) => Math.round(channel + (stops[start + 1][i] - channel) * (position - start)));
+    });
+  }
+
+  // Keep the decoded values in memory. The request counter rejects stale file loads.
+  let current;
+  let hoveredPixel;
+  let request = 0;
+
+  function automaticRange() {
+    low.value = Math.floor(current.minimum * 100) / 100;
+    high.value = Math.max(Number(low.value) + 0.01, Math.ceil(current.maximum * 100) / 100).toFixed(2);
+    draw();
+  }
+
+  // Recolour the decoded values without recalculating the underlying measurements.
+  function draw() {
+    if (!current) return;
+    const min = low.valueAsNumber;
+    const max = high.valueAsNumber;
+    if (!Number.isFinite(max - min) || !(max > min)) {
+      byId("rangeError").textContent = "The upper limit must be greater than the lower limit.";
+      byId("png").disabled = true;
+      return;
+    }
+    byId("rangeError").textContent = "";
+    byId("png").disabled = false;
+    current.range = [low.value, high.value];
+    const stops = palettes[byId("palette").value];
+    const palette = colorTable(stops);
+    current.colorFor = value => value === null ? [80, 80, 80] :
+      palette[Math.max(0, Math.min(255, Math.round((value - min) / (max - min) * 255)))];
+    byId("gradient").style.background = "linear-gradient(to right, " + stops.map(rgb).join(", ") + ")";
+    const frame = ctx.createImageData(current.width, current.height);
+    current.values.forEach((value, i) => {
+      frame.data.set(current.colorFor(value), i * 4);
+      frame.data[i * 4 + 3] = 255;
+    });
+    ctx.putImageData(frame, 0, 0);
+    byId("cold").textContent = reading(min);
+    byId("hot").textContent = reading(max);
+    byId("span").textContent = "Δ " + format.format(max - min) + (current.unit ? " K" : "");
+    showPoints();
+  }
+
+  // Shift the sample inward at the edges to preserve its size wherever the grid allows.
+  function pointSample(x, y) {
+    const size = Number(byId("sampleSize").value);
+    const width = Math.min(size, current.width);
+    const height = Math.min(size, current.height);
+    const startX = Math.max(0, Math.min(x - Math.floor((width - 1) / 2), current.width - width));
+    const startY = Math.max(0, Math.min(y - Math.floor((height - 1) / 2), current.height - height));
+    let total = 0;
+    let count = 0;
+    for (let row = startY; row < startY + height; row++) {
+      for (let col = startX; col < startX + width; col++) {
+        const value = current.values[row * current.width + col];
+        if (value === null) continue;
+        total += value;
+        count++;
+      }
+    }
+    return {startX, startY, width, height, size, value: count ? total / count : null};
+  }
+
+  function relativeLuminance(color) {
+    const [red, green, blue] = color.map(channel => {
+      const srgb = channel / 255;
+      return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  }
+
+  // Compare black and white against the mean relative luminance around the sample.
+  function pointOutline({startX, startY, width, height, value}) {
+    const endX = startX + width;
+    const endY = startY + height;
+    let total = 0;
+    let count = 0;
+    // Sample a one-pixel ring around the measurement area within the image bounds.
+    for (let y = Math.max(0, startY - 1); y <= Math.min(endY, current.height - 1); y++) {
+      for (let x = Math.max(0, startX - 1); x <= Math.min(endX, current.width - 1); x++) {
+        if (x >= startX && x < endX && y >= startY && y < endY) continue;
+        total += relativeLuminance(current.colorFor(current.values[y * current.width + x]));
+        count++;
+      }
+    }
+    const luminance = count ? total / count : relativeLuminance(current.colorFor(value));
+    const contrastWithBlack = (luminance + 0.05) / 0.05;
+    const contrastWithWhite = 1.05 / (luminance + 0.05);
+    return contrastWithBlack >= contrastWithWhite ? "#000" : "#fff";
+  }
+
+  function pointReading(value) {
+    return value === null ? "No valid reading" : reading(value);
+  }
+
+  // Use grid coordinates for the measurements and CSS percentages for the overlay.
+  function showPoints() {
+    const list = byId("points");
+    const overlay = byId("markers");
+    list.replaceChildren();
+    overlay.replaceChildren();
+    const points = current?.points ?? [];
+    byId("empty").hidden = points.length > 0;
+    byId("clear").disabled = points.length === 0;
+    for (const point of points) {
+      const {x, y, id} = point;
+      const sample = pointSample(x, y);
+      const measurementText = pointReading(sample.value);
+      const centerX = sample.startX + sample.width / 2;
+      const centerY = sample.startY + sample.height / 2;
+      const marker = document.createElement("div");
+      marker.className = sample.size === 1 ? "marker cross" : "marker dot";
+      if (centerX > current.width * 0.62) marker.className += " left";
+      marker.style.left = `${centerX / current.width * 100}%`;
+      marker.style.top = `${centerY / current.height * 100}%`;
+      if (sample.size > 1) {
+        marker.style.width = `${sample.width / current.width * 100}%`;
+        marker.style.height = `${sample.height / current.height * 100}%`;
+        marker.style.backgroundColor = rgb(current.colorFor(sample.value));
+        marker.style.setProperty("--marker-outline", pointOutline(sample));
+      }
+      const caption = document.createElement("span");
+      caption.textContent = `P${id} · ${measurementText}`;
+      marker.append(caption);
+      overlay.append(marker);
+
+      const row = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = "P" + id;
+      const measurement = document.createElement("span");
+      measurement.textContent = `${measurementText} · (${x}, ${y})`;
+      const remove = document.createElement("button");
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Remove measurement point ${id}`);
+      remove.onclick = () => {
+        current.points = current.points.filter(item => item !== point);
+        showPoints();
+      };
+      row.append(label, measurement, remove);
+      list.append(row);
+    }
+  }
+
+  function metadataRows(section, rows) {
+    byId(section).hidden = rows.length === 0;
+    const list = byId(section + "Rows");
+    list.replaceChildren();
+    for (const [label, value] of rows) {
+      const term = document.createElement("dt");
+      term.textContent = label;
+      const description = document.createElement("dd");
+      description.textContent = value;
+      list.append(term, description);
+    }
+  }
+
+  function showImage(image, name) {
+    current = image;
+    hoveredPixel = undefined;
+    image.name = name;
+    image.info = [
+      ["File", name],
+      ["Format", image.format],
+      [image.unit ? "Measurement grid" : "Image grid", `${image.width} × ${image.height} px`],
+      [image.unit ? "Image temperature range" : "Image brightness range",
+        `${reading(image.minimum)} to ${reading(image.maximum)}`],
+      ...(image.sourceInfo ?? [])
+    ];
+    metadataRows("imageInfo", image.info);
+    metadataRows("captureInfo", image.capture ?? []);
+    byId("exportOptions").disabled = false;
+    byId("rangeTitle").textContent = image.unit ? "Temperature span" : "Brightness scale";
+    byId("lowLabel").textContent = image.unit ? "Lower limit (°C)" : "Lower limit";
+    byId("highLabel").textContent = image.unit ? "Upper limit (°C)" : "Upper limit";
+    byId("png").disabled = false;
+    canvas.width = image.width;
+    canvas.height = image.height;
+    byId("viewer").hidden = false;
+    byId("controls").disabled = false;
+    byId("cursor").textContent = "Click the image to add a measurement point.";
+    status.textContent = `${name} · ${image.format} · ${image.width} × ${image.height} · ${image.unit ? "Temperature" : "Brightness (no temperature calibration)"} ${reading(image.minimum)} to ${reading(image.maximum)}`;
+    if (image.range) {
+      [low.value, high.value] = image.range;
+      draw();
+    } else {
+      automaticRange();
+    }
+  }
+
+  function hasBytes(bytes, offset, signature) {
+    return signature.every((value, i) => bytes[offset + i] === value);
+  }
+
+  // A standalone FFF supplies the payload directly. A JPEG stores it across numbered APP1 segments.
+  function thermalPayload(bytes) {
+    if (hasBytes(bytes, 0, [70, 70, 70, 0])) return bytes;
+    if (!hasBytes(bytes, 0, [255, 216])) return null;
+    const view = new DataView(bytes.buffer);
+    const chunks = new Map();
+    let last = -1;
+    let pos = 2;
+    while (bytes[pos] === 255) {
+      while (bytes[pos] === 255) pos++;
+      const marker = bytes[pos++];
+      if (marker === 0xda || marker === 0xd9) break;
+      if (marker === 1 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      const length = view.getUint16(pos);
+      if (length < 2 || pos + length > bytes.length) throw Error("The JPEG is incomplete.");
+      if (marker === 0xe1 && length >= 10 && hasBytes(bytes, pos + 2, [70, 76, 73, 82, 0])) {
+        last = bytes[pos + 9];
+        chunks.set(bytes[pos + 8], bytes.subarray(pos + 10, pos + length));
+      }
+      pos += length;
+    }
+    if (!chunks.size) return null;
+    if (chunks.size !== last + 1) throw Error("The measurement data is incomplete.");
+    return joinChunks(Array.from({length: last + 1}, (_, i) => {
+      if (!chunks.has(i)) throw Error("A data block is missing.");
+      return chunks.get(i);
+    }));
+  }
+
+  function joinChunks(chunks) {
+    const bytes = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return bytes;
+  }
+
+  // Locate the raw image, camera calibration and optional palette in the FFF directory.
+  function thermalRecords(payload) {
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const version = view.getUint32(20, true);
+    const little = version >= 100 && version < 200;
+    const start = view.getUint32(24, little);
+    const end = start + view.getUint32(28, little) * 32;
+    if (start < 64 || end > view.byteLength) throw Error("The data directory is damaged.");
+    const records = new Map();
+    for (let entry = start; entry < end; entry += 32) {
+      const kind = view.getUint16(entry, little);
+      if (kind !== 1 && kind !== 0x20 && kind !== 0x22) continue;
+      const offset = view.getUint32(entry + 12, little);
+      const length = view.getUint32(entry + 16, little);
+      if (offset + length > payload.length) {
+        if (kind === 0x22) continue;
+        throw Error("A data block is incomplete.");
+      }
+      records.set(kind, new DataView(payload.buffer, payload.byteOffset + offset, length));
+    }
+    if (!records.has(1) || !records.has(0x20)) throw Error("Raw image data or camera calibration is missing.");
+    return records;
+  }
+
+  function thermalLittleEndian(view) {
+    const marker = view.getUint16(0);
+    if (marker !== 2 && marker !== 512) throw Error("Unsupported data block structure.");
+    return marker === 512;
+  }
+
+  function paeth(left, above, diagonal) {
+    const prediction = left + above - diagonal;
+    const a = Math.abs(prediction - left);
+    const b = Math.abs(prediction - above);
+    const c = Math.abs(prediction - diagonal);
+    return a <= b && a <= c ? left : b <= c ? above : diagonal;
+  }
+
+  // Decode 16-bit samples directly because reading a decoded canvas would return 8-bit channels.
+  async function unpackThermalPng(bytes, width, height) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(16) !== width || view.getUint32(20) !== height ||
+        !hasBytes(bytes, 24, [16, 0, 0, 0, 0])) {
+      throw Error("The PNG does not contain a supported 16-bit measurement grid.");
+    }
+    const chunks = [];
+    for (let offset = 8; offset + 12 <= bytes.length;) {
+      const length = view.getUint32(offset);
+      const end = offset + length + 12;
+      if (end > bytes.length) throw Error("The PNG is incomplete.");
+      const kind = view.getUint32(offset + 4);
+      if (kind === 0x49454e44) break;
+      if (kind === 0x49444154) chunks.push(bytes.subarray(offset + 8, end - 4));
+      offset = end;
+    }
+    const stride = 2 * width;
+    const expected = (stride + 1) * height;
+    const inflated = new Uint8Array(expected);
+    const reader = new Blob(chunks).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+    let offset = 0;
+    try {
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        if (offset + value.length > expected) throw Error("Invalid PNG size.");
+        inflated.set(value, offset);
+        offset += value.length;
+      }
+    } finally {
+      await reader.cancel();
+    }
+    if (offset !== expected) throw Error("The PNG is incomplete.");
+
+    // Reverse each PNG row filter before combining byte pairs into unsigned samples.
+    const result = new Uint16Array(width * height);
+    let above = new Uint8Array(stride);
+    let row = new Uint8Array(stride);
+    for (let y = 0; y < height; y++) {
+      const offset = y * (stride + 1);
+      const filter = inflated[offset];
+      if (filter > 4) throw Error("Unsupported PNG row filter.");
+      for (let x = 0; x < stride; x++) {
+        const left = x >= 2 ? row[x - 2] : 0;
+        const diagonal = x >= 2 ? above[x - 2] : 0;
+        let correction = 0;
+        if (filter === 1) correction = left;
+        if (filter === 2) correction = above[x];
+        if (filter === 3) correction = (left + above[x]) >> 1;
+        if (filter === 4) correction = paeth(left, above[x], diagonal);
+        row[x] = inflated[offset + x + 1] + correction;
+      }
+      for (let x = 0; x < width; x++) result[y * width + x] = row[x * 2] * 256 + row[x * 2 + 1];
+      [above, row] = [row, above];
+    }
+    return result;
+  }
+
+  function median(values) {
+    values.sort();
+    const middle = Math.floor(values.length / 2);
+    return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+  }
+
+  // Some cameras swap the sample bytes inside the PNG. Use the stored median or neighbouring pixels to choose the order.
+  function fixPngByteOrder(values, width, rawMedian) {
+    const swapped = values.map(value => (value >> 8) | ((value & 255) << 8));
+    function score(pixels) {
+      if (rawMedian) return Math.abs(median(pixels.slice()) - rawMedian);
+      if (width <= 1) return 0;
+      const differences = new Uint16Array(pixels.length - pixels.length / width);
+      let count = 0;
+      for (let i = 1; i < pixels.length; i++) {
+        if (i % width) differences[count++] = Math.abs(pixels[i] - pixels[i - 1]);
+      }
+      return median(differences);
+    }
+    return score(swapped) < score(values) ? swapped : values;
+  }
+
+  function cameraText(view, offset, length) {
+    if (!view || offset + length > view.byteLength) return "";
+    const bytes = new Uint8Array(view.buffer, view.byteOffset + offset, length);
+    return new TextDecoder().decode(bytes).split("\0")[0].trim();
+  }
+
+  // Read the acquisition parameters once for both the radiometric correction and metadata display.
+  function captureParameters(camera, little) {
+    const [emissivity, distance, reflected, atmosphere, windowTemp, transmission, storedHumidity] =
+      [0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x3c].map(offset => camera.getFloat32(offset, little));
+    const humidity = storedHumidity > 2 ? storedHumidity / 100 : storedHumidity;
+    return {emissivity, distance, reflected, atmosphere, windowTemp, transmission, humidity};
+  }
+
+  function thermalMetadata(camera, little, palette, parameters) {
+    const {emissivity, distance, reflected, atmosphere, windowTemp, transmission, humidity} = parameters;
+    const temperature = kelvin => format.format(kelvin - 273.15) + " °C";
+    const sourceInfo = [];
+    if (camera.byteLength >= 0x38e) {
+      const seconds = camera.getUint32(0x384, little);
+      const zoneMinutes = camera.getInt16(0x38c, little);
+      if (seconds && Math.abs(zoneMinutes) <= 14 * 60) {
+        const timestamp = new Date((seconds - zoneMinutes * 60) * 1000);
+        const cameraTime = new Intl.DateTimeFormat("en-GB", {
+          dateStyle: "medium", timeStyle: "medium", timeZone: "UTC"
+        }).format(timestamp);
+        sourceInfo.push(["Capture time", cameraTime]);
+      }
+    }
+    const lens = cameraText(camera, 0x170, 32);
+    if (lens) sourceInfo.push(["Lens", lens]);
+    const originalPalette = cameraText(palette, 0x50, 32);
+    if (originalPalette) sourceInfo.push(["Original palette", originalPalette]);
+    const capture = [
+      ["Emissivity", format.format(emissivity)],
+      ["Object distance", format.format(distance) + " m"],
+      ["Reflected temperature", temperature(reflected)],
+      ["Atmospheric temperature", temperature(atmosphere)],
+      ["Relative humidity", format.format(humidity * 100) + " %"],
+      ["IR window temperature", temperature(windowTemp)],
+      ["IR window transmission", format.format(transmission * 100) + " %"]
+    ];
+    const max = camera.getFloat32(0x90, little);
+    const min = camera.getFloat32(0x94, little);
+    if (Number.isFinite(max) && min > 0 && max > min) {
+      capture.push(["Camera measurement range", `${temperature(min)} to ${temperature(max)}`]);
+    }
+    return {sourceInfo, capture};
+  }
+
+  function temperatureConverter(camera, little, parameters) {
+    const get = offset => camera.getFloat32(offset, little);
+    const {emissivity, distance, reflected, atmosphere, windowTemp, transmission, humidity} = parameters;
+    const [r1, b, f, r2] = [0x58, 0x5c, 0x60, 0x30c].map(get);
+    const offset = camera.getInt32(0x308, little);
+    const [alpha1, alpha2, beta1, beta2, x] = [0x70, 0x74, 0x78, 0x7c, 0x80].map(get);
+    if (!(emissivity > 0 && emissivity <= 1.001 && transmission > 0 && transmission <= 1.001 &&
+          humidity >= 0 && humidity <= 1 && distance >= 0 &&
+          Math.min(reflected, atmosphere, windowTemp, r1, r2, b) > 0)) {
+      throw Error("Invalid radiometric camera parameters.");
+    }
+
+    // Atmospheric and window corrections follow Thermimage raw2temp.
+    const airC = atmosphere - 273.15;
+    const vapor = Math.sqrt(humidity * Math.exp(1.5587 + 0.06939 * airC -
+      0.00027816 * airC ** 2 + 0.00000068455 * airC ** 3));
+    const path = Math.sqrt(distance / 2);
+    const tau = x * Math.exp(-path * (alpha1 + beta1 * vapor)) +
+      (1 - x) * Math.exp(-path * (alpha2 + beta2 * vapor));
+    const scale = emissivity * tau * transmission * tau;
+    const signal = kelvin => r1 / (r2 * (Math.exp(b / kelvin) - f)) - offset;
+    const air = signal(atmosphere);
+    const background = (1 - emissivity) / emissivity * signal(reflected) +
+      (1 - tau) / (emissivity * tau) * air +
+      (1 - transmission) / (emissivity * tau * transmission) * signal(windowTemp) +
+      (1 - tau) / scale * air;
+
+    return raw => {
+      const corrected = raw / scale - background + offset;
+      const argument = r1 / (r2 * corrected) + f;
+      if (corrected <= 0 || argument <= 1 || !Number.isFinite(argument)) return null;
+      const temp = b / Math.log(argument) - 273.15;
+      return Number.isFinite(temp) ? Math.round(temp * 1000) / 1000 : null;
+    };
+  }
+
+  function imageData(format, width, height, values, unit) {
+    let minimum = Infinity;
+    let maximum = -Infinity;
+    for (const value of values) {
+      if (value === null) continue;
+      minimum = Math.min(minimum, value);
+      maximum = Math.max(maximum, value);
+    }
+    if (!Number.isFinite(minimum)) throw Error("The image contains no valid readings.");
+    return {format, width, height, values, unit, minimum, maximum, points: [], nextId: 1};
+  }
+
+  async function readThermal(payload) {
+    const records = thermalRecords(payload);
+    const raw = records.get(1);
+    const camera = records.get(0x20);
+    const cameraLittle = thermalLittleEndian(camera);
+    const little = thermalLittleEndian(raw);
+    const width = raw.getUint16(2, little);
+    const height = raw.getUint16(4, little);
+    if (!width || !height || width * height > 2_000_000) throw Error("Invalid measurement grid size.");
+    const data = new Uint8Array(raw.buffer, raw.byteOffset + 32, raw.byteLength - 32);
+    let pixels;
+    if (hasBytes(data, 0, [137, 80, 78, 71, 13, 10, 26, 10])) {
+      pixels = await unpackThermalPng(data, width, height);
+      // This legacy camera identifier marks PNG samples stored in standard byte order.
+      const cameraId = cameraText(camera, 0xd4, 32);
+      const nativePngOrder = cameraId === String.fromCharCode(66, 50, 48, 32, 80, 65, 76);
+      if (!nativePngOrder) {
+        const rawMedian = camera.byteLength >= 0x33a ? camera.getUint16(0x338, cameraLittle) : 0;
+        pixels = fixPngByteOrder(pixels, width, rawMedian);
+      }
+    } else {
+      if (data.length !== width * height * 2) throw Error("Unsupported raw image format.");
+      pixels = new Uint16Array(width * height);
+      for (let i = 0; i < pixels.length; i++) pixels[i] = raw.getUint16(32 + i * 2, little);
+    }
+    const parameters = captureParameters(camera, cameraLittle);
+    const convert = temperatureConverter(camera, cameraLittle, parameters);
+    // Convert each distinct raw value once, then reuse its temperature wherever it recurs.
+    const lookup = new Map();
+    const values = Array.from(pixels, raw => {
+      if (!lookup.has(raw)) lookup.set(raw, convert(raw));
+      return lookup.get(raw);
+    });
+    return {
+      ...imageData("Radiometric", width, height, values, "°C"),
+      ...thermalMetadata(camera, cameraLittle, records.get(0x22), parameters)
+    };
+  }
+
+  // Prefer embedded measurements. Other images provide brightness values.
+  async function readLocalImage(file) {
+    if (!file.size || file.size > 64 * 1024 * 1024) throw Error("Choose an image file up to 64 MiB.");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const payload = thermalPayload(bytes);
+    if (payload) return readThermal(payload);
+    if (hasBytes(bytes, 0, [137, 80, 78, 71, 13, 10, 26, 10]) &&
+        hasBytes(bytes, 24, [16, 0, 0, 0, 0])) {
+      const view = new DataView(bytes.buffer);
+      const width = view.getUint32(16);
+      const height = view.getUint32(20);
+      if (width && height && width * height <= 2_560_000) {
+        return imageData("PNG", width, height, await unpackThermalPng(bytes, width, height), "");
+      }
+    }
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      throw Error("The image is damaged or its format is unsupported by this browser.");
+    }
+    try {
+      const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+      const source = document.createElement("canvas");
+      source.width = Math.max(1, Math.round(bitmap.width * scale));
+      source.height = Math.max(1, Math.round(bitmap.height * scale));
+      const painter = source.getContext("2d");
+      painter.drawImage(bitmap, 0, 0, source.width, source.height);
+      const pixels = painter.getImageData(0, 0, source.width, source.height).data;
+      const values = new Uint8Array(source.width * source.height);
+      for (let i = 0; i < values.length; i++) {
+        values[i] = Math.round(0.299 * pixels[i * 4] + 0.587 * pixels[i * 4 + 1] + 0.114 * pixels[i * 4 + 2]);
+      }
+      return imageData(file.name.split(".").pop().toUpperCase(), source.width, source.height, values, "");
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  async function loadImage(file) {
+    const ticket = ++request;
+    status.textContent = "Loading " + file.name + " …";
+    current = undefined;
+    hoveredPixel = undefined;
+    byId("png").disabled = true;
+    byId("viewer").hidden = true;
+    byId("exportOptions").disabled = true;
+    metadataRows("imageInfo", []);
+    metadataRows("captureInfo", []);
+    byId("controls").disabled = true;
+    byId("rangeError").textContent = "";
+    showPoints();
+    try {
+      const image = await readLocalImage(file);
+      // A newer selection takes precedence even if this decode finishes later.
+      if (ticket === request) showImage(image, file.name);
+    } catch (error) {
+      if (ticket === request) status.textContent = `${file.name} · ${error.message}`;
+    }
+  }
+
+  // Translate pointer coordinates from CSS pixels to the canvas measurement grid.
+  function pixelAt(event) {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(canvas.width - 1, Math.floor((event.clientX - rect.left) / rect.width * canvas.width)));
+    const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((event.clientY - rect.top) / rect.height * canvas.height)));
+    return {x, y};
+  }
+
+  function showHover() {
+    if (!hoveredPixel || !current) {
+      byId("cursor").textContent = "Click the image to add a measurement point.";
+      return;
+    }
+    const {x, y} = hoveredPixel;
+    byId("cursor").textContent = `Pixel (${x}, ${y}) · ${pointReading(pointSample(x, y).value)}`;
+  }
+
+  canvas.onpointermove = event => {
+    if (!current) return;
+    hoveredPixel = pixelAt(event);
+    showHover();
+  };
+  canvas.onpointerleave = () => {
+    hoveredPixel = undefined;
+    showHover();
+  };
+  canvas.onclick = event => {
+    if (!current) return;
+    const point = pixelAt(event);
+    if (pointSample(point.x, point.y).value === null) return;
+    current.points.push({...point, id: current.nextId++});
+    showPoints();
+  };
+  byId("sampleSize").onchange = () => {
+    showPoints();
+    showHover();
+  };
+  byId("clear").onclick = () => {
+    current.points = [];
+    current.nextId = 1;
+    showPoints();
+  };
+  low.oninput = high.oninput = byId("palette").onchange = draw;
+  byId("auto").onclick = automaticRange;
+  byId("upload").onchange = event => {
+    const file = event.target.files[0];
+    if (file) loadImage(file);
+    event.target.value = "";
+  };
+
+  const openBar = byId("openBar");
+  window.addEventListener("dragover", event => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    openBar.classList.add("dragging");
+  });
+  window.addEventListener("dragleave", event => {
+    if (!event.relatedTarget) openBar.classList.remove("dragging");
+  });
+  window.addEventListener("drop", event => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    openBar.classList.remove("dragging");
+    if (event.dataTransfer.files.length > 1) {
+      status.textContent = "Drag one image at a time.";
+      return;
+    }
+    const file = event.dataTransfer.files[0];
+    if (file) loadImage(file);
+  });
+
+  function download(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportBase(image) {
+    return image.name.replace(/\.[^.]+$/, "") || "thermal-image";
+  }
+
+  byId("exportPoints").onchange = () => {
+    byId("exportLabels").disabled = !byId("exportPoints").checked;
+  };
+
+  // Render to a separate canvas so export options leave the on-screen view intact.
+  byId("png").onclick = () => {
+    const image = current;
+    const output = document.createElement("canvas");
+    const scale = Math.min(Math.max(640 / canvas.width, 1), 2400 / canvas.height);
+    const imageWidth = Math.max(1, Math.round(canvas.width * scale));
+    const width = Math.max(320, imageWidth);
+    const imageLeft = Math.floor((width - imageWidth) / 2);
+    const height = Math.max(1, Math.round(canvas.height * scale));
+    const includeScale = byId("exportScale").checked;
+    const includePoints = byId("exportPoints").checked;
+    const includeLabels = byId("exportLabels").checked;
+    output.width = width;
+    output.height = height + (includeScale ? 54 : 0);
+    const painter = output.getContext("2d");
+    painter.imageSmoothingEnabled = false;
+    painter.fillStyle = "#101417";
+    painter.fillRect(0, 0, width, height);
+    painter.drawImage(canvas, imageLeft, 0, imageWidth, height);
+    painter.font = "14px sans-serif";
+    for (const {id, x, y} of includePoints ? image.points : []) {
+      const sample = pointSample(x, y);
+      const pixelWidth = imageWidth / canvas.width;
+      const pixelHeight = height / canvas.height;
+      const px = imageLeft + (sample.startX + sample.width / 2) * pixelWidth;
+      const py = (sample.startY + sample.height / 2) * pixelHeight;
+      const radiusX = sample.width * pixelWidth / 2;
+      painter.beginPath();
+      if (sample.size === 1) {
+        painter.moveTo(px - 3, py);
+        painter.lineTo(px + 3, py);
+        painter.moveTo(px, py - 3);
+        painter.lineTo(px, py + 3);
+        painter.lineWidth = 3;
+        painter.strokeStyle = "#111";
+        painter.stroke();
+        painter.lineWidth = 1;
+        painter.strokeStyle = "#fff";
+        painter.stroke();
+      } else {
+        painter.ellipse(px, py, radiusX, sample.height * pixelHeight / 2, 0, 0, 2 * Math.PI);
+        painter.lineWidth = 2;
+        painter.strokeStyle = pointOutline(sample);
+        painter.stroke();
+        painter.fillStyle = rgb(image.colorFor(sample.value));
+        painter.fill();
+      }
+      if (!includeLabels) continue;
+      const label = `P${id} · ${pointReading(sample.value)}`;
+      const labelWidth = painter.measureText(label).width + 10;
+      const gap = sample.size === 1 ? 9 : radiusX + 5;
+      const right = px + gap;
+      const left = right + labelWidth < width ? right : Math.max(0, px - gap - labelWidth);
+      const top = Math.max(0, Math.min(height - 22, py - 11));
+      painter.fillStyle = "#101417";
+      painter.fillRect(left, top, labelWidth, 22);
+      painter.fillStyle = "#fff";
+      painter.fillText(label, left + 5, top + 16);
+    }
+    if (includeScale) {
+      painter.fillStyle = "#101417";
+      painter.fillRect(0, height, width, 54);
+      const ramp = painter.createLinearGradient(12, 0, width - 12, 0);
+      const colors = palettes[byId("palette").value];
+      colors.forEach((color, i) => ramp.addColorStop(i / (colors.length - 1), rgb(color)));
+      painter.fillStyle = ramp;
+      painter.fillRect(12, height + 10, width - 24, 10);
+      painter.fillStyle = "#fff";
+      painter.fillText(byId("cold").textContent, 12, height + 40);
+      painter.textAlign = "center";
+      painter.fillText(byId("span").textContent, width / 2, height + 40);
+      painter.textAlign = "right";
+      painter.fillText(byId("hot").textContent, width - 12, height + 40);
+    }
+    output.toBlob(blob => {
+      if (blob) download(blob, exportBase(image) + "-analysis.png");
+    }, "image/png");
+  };
+
+</script>
+</body>
+</html>
